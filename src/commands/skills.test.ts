@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,15 +15,15 @@ function ok(...args: string[]) {
   assert.equal(r.status, 0, r.stderr.toString());
   return r.stdout;
 }
-function refuses(...args: string[]) {
+function refuses(reason: RegExp, ...args: string[]) {
   const r = run(...args);
   assert.equal(r.status, 1);
   assert.equal(r.stdout.length, 0);
-  assert.doesNotMatch(r.stderr.toString(), /unknown command/);
+  assert.match(r.stderr.toString(), reason);
 }
 
 function fixture(t: import("node:test").TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "catalog-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "catalog-")));
   const source = join(dir, "source");
   const store = join(dir, "store");
   const lock = join(dir, "lock.json");
@@ -33,9 +33,13 @@ function fixture(t: import("node:test").TestContext) {
   mkdirSync(join(source, name, "assets"), { recursive: true });
   mkdirSync(store, { mode: 0o700 });
   t.after(() => {
-    for (const entry of readdirSync(store, { recursive: true, withFileTypes: true })) {
-      if (entry.isDirectory()) chmodSync(join(entry.parentPath, entry.name), 0o700);
+    function writable(folder: string) {
+      chmodSync(folder, 0o700);
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        if (entry.isDirectory()) writable(join(folder, entry.name));
+      }
     }
+    writable(store);
     rmSync(dir, { recursive: true, force: true });
   });
   function prepare(version: number) {
@@ -82,17 +86,17 @@ test("rejects duplicate names, stale input, symlinks and unsafe paths before pub
   const {doc} = prepare(1);
   doc.skills.push(doc.skills[0]);
   writeFileSync(lock, JSON.stringify(doc));
-  refuses(...args);
+  refuses(/Duplicate skill name/, ...args);
   const bad = prepare(1).doc;
   bad.skills[0].name = "../outside";
   writeFileSync(lock, JSON.stringify(bad));
-  refuses(...args);
+  refuses(/Invalid string|Invalid input/, ...args);
   prepare(1);
   writeFileSync(file, "changed");
-  refuses(...args);
+  refuses(/Skill content mismatch/, ...args);
   rmSync(file);
   symlinkSync(lock, file);
-  refuses(...args);
+  refuses(/Invalid file/, ...args);
   assert.deepEqual(readdirSync(store), []);
 });
 
@@ -100,13 +104,44 @@ test("no fallback for missing, changed, or unlisted files", t => {
   const {source, store, lock, name, resource, prepare} = fixture(t);
   const {id} = prepare(1);
   ok("build", lock, source, store);
-  refuses("read", store, id, name, "../SKILL.md");
-  refuses("read", store, id, name, "missing");
-  refuses("list", store, "../bad");
+  refuses(/Unlisted skill or resource/, "read", store, id, name, "../SKILL.md");
+  refuses(/Unlisted skill or resource/, "read", store, id, name, "missing");
+  refuses(/Invalid string|Invalid input/, "list", store, "../bad");
   const asset = join(store, id, "skills", name, resource);
   chmodSync(asset, 0o600);
   writeFileSync(asset, "bad");
   chmodSync(asset, 0o400);
-  refuses("read", store, id, name);
-  refuses("build", lock, source, store);
+  refuses(/Skill content mismatch/, "read", store, id, name);
+  refuses(/Skill content mismatch/, "build", lock, source, store);
+});
+
+test("resolve linked ancestors, but never follow a linked root or resource directory", t => {
+  const { source, store, lock, prepare, name } = fixture(t);
+  const { id } = prepare(1);
+  const alias = join(store, "..", "alias");
+  symlinkSync(join(store, ".."), alias);
+  const via = join(alias, "store");
+  ok("build", lock, join(alias, "source"), via);
+  const [entry] = JSON.parse(ok("aleph", via, id).toString());
+  assert.equal(entry.sourceRootPath, join(store, id, "skills", name));
+  const linkedStore = join(alias, "linked-store");
+  const linkedSource = join(alias, "linked-source");
+  symlinkSync(store, linkedStore);
+  symlinkSync(source, linkedSource);
+  refuses(/Expected a real directory/, "list", linkedStore, id);
+  refuses(/Expected a real directory/, "build", lock, linkedSource, store);
+  const assets = join(source, name, "assets");
+  rmSync(assets, { recursive: true });
+  symlinkSync(join(store, id, "skills", name, "assets"), assets);
+  refuses(/Expected a real directory/, "build", lock, source, store);
+});
+
+test("reject ambiguous resource spellings and flag-like segments", t => {
+  const { source, store, lock, prepare } = fixture(t);
+  for (const key of ["Assets/other.bin", "ASSETS/DATA.BIN", "-read"]) {
+    const { doc } = prepare(1);
+    Object.assign(doc.skills[0].files, { [key]: sha("extra") });
+    writeFileSync(lock, JSON.stringify(doc));
+    refuses(/Ambiguous resource path|Invalid resource path/, "build", lock, source, store);
+  }
 });

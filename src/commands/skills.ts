@@ -29,22 +29,41 @@ function check(ok: unknown, message: string): asserts ok {
 
 // Version 1 hashes sorted ASCII resource keys with ", " and ": " separators.
 function parse(raw: Buffer): Catalog {
-  const doc = manifest.parse(JSON.parse(raw.toString("utf8")));
+  const doc = manifest.parse(JSON.parse(raw.toString("utf8"), (key, value) => {
+    check(key !== "__proto__", "Unsupported catalog key");
+    return value;
+  }));
   const names = new Set<string>();
   for (const skill of doc.skills) {
     check(!names.has(skill.name), "Duplicate skill name");
     names.add(skill.name);
     const paths = Object.keys(skill.files).sort();
     check(paths.includes("SKILL.md") && paths.length <= 1000, "Invalid file list");
+    const spellings = new Map<string, string>();
     for (const key of paths) {
       const parts = key.split("/");
-      check(parts.length <= 25 && parts.every(p => /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(p)),
+      check(parts.length <= 25 && parts.every(p => /^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(p)),
         "Invalid resource path");
+      // Check directory spellings as well as final filenames.
+      for (let i = 1; i <= parts.length; i++) {
+        const path = parts.slice(0, i).join("/");
+        const folded = path.toLowerCase();
+        check(!spellings.has(folded) || spellings.get(folded) === path, "Ambiguous resource path");
+        spellings.set(folded, path);
+      }
     }
     const map = paths.map(k => JSON.stringify(k) + ": " + JSON.stringify(skill.files[k]));
     check(sha("{" + map.join(", ") + "}") === skill.digest, "Invalid skill digest");
   }
   return doc;
+}
+
+// A platform may place its temporary directory beneath a symlink. Resolve
+// ancestors once, while still rejecting a link at the supplied root itself.
+function canonicalRoot(input: string): string {
+  const path = resolve(input);
+  check(lstatSync(path).isDirectory(), "Expected a real directory");
+  return realpathSync(path);
 }
 
 function directory(path: string, mode?: number) {
@@ -106,8 +125,9 @@ function collect(root: string, doc: Catalog, pinned: boolean) {
 
 function load(store: string, id: string) {
   hash.parse(id);
-  directory(resolve(store), 0o700);
-  const root = resolve(store, id);
+  const base = canonicalRoot(store);
+  directory(base, 0o700);
+  const root = join(base, id);
   directory(root, 0o500);
   exact(root, new Set(["catalog.json", "skills"]));
   const raw = regular(join(root, "catalog.json"), true);
@@ -132,11 +152,11 @@ function finishTree(dir: string, discard: boolean) {
 }
 
 function build(lock: string, source: string, store: string) {
-  const base = resolve(store);
+  const base = canonicalRoot(store);
   directory(base, 0o700);
   const raw = regular(lock, false);
   const id = sha(raw);
-  const files = collect(resolve(source), parse(raw), false);
+  const files = collect(canonicalRoot(source), parse(raw), false);
   if (!readdirSync(base).includes(id)) {
     const tmp = mkdtempSync(join(base, ".building-"));
     try {
@@ -162,17 +182,17 @@ export function registerSkills(program: Command) {
   cmd.command("build <lock> <source> <store>")
     .description("Verify a trusted v1 lock and source into an existing private (0700) store")
     .action(build);
-  cmd.command("list <store> <id>").action((store, id) => {
+  cmd.command("list <store> <id>").description("List skill metadata for one trusted release").action((store, id) => {
     const { doc } = load(store, id);
     console.log(JSON.stringify(doc.skills.map(({ files, ...entry }) => entry)));
   });
-  cmd.command("read <store> <id> <name> [resource]").action((store, id, skill, rel = "SKILL.md") => {
+  cmd.command("read <store> <id> <name> [resource]").description("Read a verified file, default SKILL.md").action((store, id, skill, rel = "SKILL.md") => {
     name.parse(skill);
     const bytes = load(store, id).files.get(skill + "/" + rel);
     check(bytes, "Unlisted skill or resource");
     process.stdout.write(bytes);
   });
-  cmd.command("aleph <store> <id>").action((store, id) => {
+  cmd.command("aleph <store> <id>").description("Emit local host paths for an authorized Aleph session").action((store, id) => {
     const { doc, skills } = load(store, id);
     console.log(JSON.stringify(doc.skills.map(({ name, description }) => ({
       name, description, kind: "host-path", sourceType: "shared-user",
