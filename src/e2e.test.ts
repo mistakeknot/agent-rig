@@ -12,23 +12,35 @@ describe("E2E: Clavain example manifest", () => {
   it("loads and validates the Clavain manifest", async () => {
     const rig = await loadManifest(exampleDir);
     assert.equal(rig.name, "clavain");
-    assert.equal(rig.version, "0.4.16");
+    assert.equal(rig.version, "0.6.8");
     assert.ok(rig.plugins?.required && rig.plugins.required.length > 0);
     assert.ok(rig.plugins?.conflicts && rig.plugins.conflicts.length > 0);
     assert.ok(rig.mcpServers && Object.keys(rig.mcpServers).length > 0);
     assert.ok(rig.tools && rig.tools.length > 0);
   });
 
-  it("has correct plugin counts", async () => {
+  it("has the expected plugin groups", async () => {
     const rig = await loadManifest(exampleDir);
-    assert.equal(rig.plugins?.required?.length, 9);
+    assert.deepEqual(rig.plugins?.required?.map(plugin => plugin.source), [
+      "context7@claude-plugins-official",
+      "explanatory-output-style@claude-plugins-official",
+    ]);
     assert.equal(rig.plugins?.conflicts?.length, 8);
-    assert.equal(rig.plugins?.recommended?.length, 4);
+    assert.deepEqual(rig.plugins?.recommended?.map(plugin => plugin.source), [
+      "interdoc@interagency-marketplace",
+      "interclode@interagency-marketplace",
+      "auracoil@interagency-marketplace",
+      "tool-time@interagency-marketplace",
+      "agent-sdk-dev@claude-plugins-official",
+      "plugin-dev@claude-plugins-official",
+      "tldr-swinton@interagency-marketplace",
+      "security-guidance@claude-plugins-official",
+    ]);
   });
 
-  it("has correct MCP server count", async () => {
+  it("has the expected MCP servers", async () => {
     const rig = await loadManifest(exampleDir);
-    assert.equal(Object.keys(rig.mcpServers ?? {}).length, 3);
+    assert.deepEqual(Object.keys(rig.mcpServers ?? {}).sort(), ["context7", "qmd"]);
   });
 
   it("has platform configurations", async () => {
