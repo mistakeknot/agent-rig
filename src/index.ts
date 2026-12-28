@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
+import { registerSkills } from "./commands/skills.js";
 import { installCommand } from "./commands/install.js";
 import { validateCommand } from "./commands/validate.js";
 import { inspectCommand } from "./commands/inspect.js";
@@ -82,4 +83,5 @@ program
   .description("Check a rig's dependencies against upstream marketplace versions")
   .action(upstreamCheckCommand);
 
+registerSkills(program);
 program.parse();
